@@ -53,5 +53,5 @@ bool viewer::isXCF(std::string format) {
 }
 
 bool viewer::isSAPPHIRE(std::string format) {
-	return (format == "bs");
+	return (format == "bs") || (format == "sb");
 }
