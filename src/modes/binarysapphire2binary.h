@@ -42,9 +42,6 @@ public:
 
 	std::string region;
 	int nthreads;
-	int mode;
-	float minmaf;
-	bool drop_info;
 
 	//CONSTRUCTORS/DESCTRUCTORS
 	binarysapphire2binary(std::string, float, int, int, bool);
