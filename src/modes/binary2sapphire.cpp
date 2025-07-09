@@ -27,7 +27,7 @@
 #include <utils/xcf.h>
 
 #include <containers/bitvector.h>
-#include <objects/sparse_genotype.h>
+#include <utils/sparse_genotype.h>
 
 #include <cmath>
 #include <chrono>

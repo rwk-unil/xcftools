@@ -25,7 +25,7 @@
 
 #include <utils/otools.h>
 #include <containers/bitvector.h>
-#include <objects/sparse_genotype.h>
+#include <utils/sparse_genotype.h>
 #include <utils/xcf.h>
 
 

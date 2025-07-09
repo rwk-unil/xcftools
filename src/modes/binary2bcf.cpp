@@ -176,7 +176,7 @@ void binary2bcf::convert(string finput, string foutput) {
 			for (uint32_t i = 0 ; i < nsamples ; i++) bcf_float_set_missing(probabilities[i]);
 			for(uint32_t r = 0 ; r < n_elements ; r++) {
 				if (input_buffer[n_elements + r] != bcf_float_missing) {
-					float prob = bit_cast<float>(input_buffer[n_elements + r]);
+					float prob = *((float*)(&input_buffer[n_elements + r]));
 					sparse_genotype rg;
 					rg.set(input_buffer[r]);
 					probabilities[rg.idx] = std::round(prob * 1000) / 1000;

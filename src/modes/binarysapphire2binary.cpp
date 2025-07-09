@@ -25,7 +25,7 @@
 #include "utils/xcf.h"
 
 #include "containers/bitvector.h"
-#include "objects/sparse_genotype.h"
+#include "utils/sparse_genotype.h"
 
 #include "utils/sapphire/fs.hpp"
 #include "utils/sapphire/het_info.hpp"
@@ -165,7 +165,8 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 
 	vrb.bullet("Workload ready, updating genotypes...");
 
-	XW.writeHeaderClone(XR.sync_reader->readers[0].header,XR.ind_names[idx_file], std::string("XCFtools ") + std::string(XCFTLS_VERSION));
+	//XW.writeHeaderClone(XR.sync_reader->readers[0].header,XR.ind_names[idx_file], std::string("XCFtools ") + std::string(XCFTLS_VERSION));
+	XW.writeHeader(XR, std::string("XCFtools ") + std::string(XCFTLS_VERSION), true);
 
 	binary_bit_buf.allocate(2 * nsamples_input);
 	sparse_int_buf.resize(2 * nsamples_input,0);
