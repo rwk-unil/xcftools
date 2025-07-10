@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (C) 2024 Rick Wertenbroek
+ * Copyright (C) 2024-2025 Rick Wertenbroek
  * Copyright (C) 2022-2023 Olivier Delaneau
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -41,8 +41,6 @@ binary2sapphire::binary2sapphire(string _region, int _nthreads, float maf_thresh
 	FIFO_SIZE(fifo_size),
 	PP_THRESHOLD(0.99),
 	MAF_THRESHOLD(maf_threshold),
-	pp_arr(NULL),
-	pp_arr_size(0),
 	start_id(0), stop_id(-1),
 	line_counter(0),
 	print_counter(0),
@@ -93,6 +91,9 @@ void binary2sapphire::convert(string finput, string foutput) {
 	//Buffer for binary data
 	bitvector binary_buffer = bitvector(2 * nsamples);
 
+	//Buffer for phase probs
+	float * probabilities = (float*)malloc(nsamples * sizeof(float));
+
 	//Prepare parameters for SAPPHIRE binary
 	number_of_het_sites.clear();
 	number_of_low_pp_sites.clear();
@@ -125,6 +126,7 @@ void binary2sapphire::convert(string finput, string foutput) {
 
 		//Get type of record
 		type = XR.typeRecord(idx_file);
+		bool flagProbabilities = false;
 
 		//Convert from BCF; copy the data over
 		if (type == RECORD_BCFVCF_GENOTYPE) {
@@ -169,14 +171,52 @@ void binary2sapphire::convert(string finput, string foutput) {
 			for(uint32_t r = 0 ; r < n_elements ; r++) {
 				sparse_genotype rg;
 				rg.set(input_buffer[r]);
+				assert(rg.idx < nsamples);
 				if (rg.mis) {
 					output_buffer[2*rg.idx+0] = bcf_gt_missing;
 					output_buffer[2*rg.idx+1] = bcf_gt_missing;
+				} else if (rg.pha) {
+					output_buffer[2*rg.idx+0] = bcf_gt_phased(rg.al0);
+					output_buffer[2*rg.idx+1] = bcf_gt_phased(rg.al1);
 				} else {
 					output_buffer[2*rg.idx+0] = bcf_gt_unphased(rg.al0);
 					output_buffer[2*rg.idx+1] = bcf_gt_unphased(rg.al1);
 				}
 			}
+		}
+
+		//Convert from sparse genotypes+PP
+		else if (type == RECORD_SPARSE_PHASEPROBS) {
+			int32_t n_elements = XR.readRecord(idx_file, reinterpret_cast< char** > (&input_buffer)) / (2*sizeof(int32_t));
+			//Set all genotypes as major
+			bool major = (XR.getAF()>0.5f);
+			std::fill(output_buffer, output_buffer+2*nsamples, bcf_gt_phased(major));
+			//Loop over sparse genotypes
+			for(uint32_t r = 0 ; r < n_elements ; r++) {
+				sparse_genotype rg;
+				rg.set(input_buffer[r]);
+				//cout << "Sparse genotype: " << rg.idx << " m=" << rg.mis << " p=" << rg.pha << " a0=" << rg.al0 << " a1=" << rg.al1 << endl;
+				assert(rg.idx < nsamples);
+				if (rg.mis) {
+					output_buffer[2*rg.idx+0] = bcf_gt_missing;
+					output_buffer[2*rg.idx+1] = bcf_gt_missing;
+				} else if (rg.pha) {
+					output_buffer[2*rg.idx+0] = bcf_gt_phased(rg.al0);
+					output_buffer[2*rg.idx+1] = bcf_gt_phased(rg.al1);
+				} else vrb.bullet ("Sparse genotype with unphased alleles found in sparse phase probabilities record at " + XR.chr + ":" + stb.str(XR.pos) + ". This is not supported.");
+			}
+			if (sizeof(float) != sizeof(uint32_t)) vrb.error("PP format requires float to be 4 bytes long, which is not the case on this platform");
+			//Init probabilities
+			for (uint32_t i = 0 ; i < nsamples ; i++) bcf_float_set_missing(probabilities[i]);
+			for(uint32_t r = 0 ; r < n_elements ; r++) {
+				if (input_buffer[n_elements + r] != bcf_float_missing) {
+					float prob = *((float*)(&input_buffer[n_elements + r]));
+					sparse_genotype rg;
+					rg.set(input_buffer[r]);
+					probabilities[rg.idx] = std::round(prob * 1000) / 1000;
+				}
+			}
+			flagProbabilities = true;
 		}
 
 		//Convert from sparse haplotypes
@@ -193,7 +233,6 @@ void binary2sapphire::convert(string finput, string foutput) {
 		else vrb.bullet("Unrecognized record type [" + stb.str(type) + "] at " + XR.chr + ":" + stb.str(XR.pos));
 
 		//SAPPHIRE Extraction
-		bool has_pp = false;
 		bool non_snp = false;
 		if (XR.ref.size() > 1 || XR.alt.size() > 1) {
 			non_snp = true;
@@ -236,8 +275,10 @@ void binary2sapphire::convert(string finput, string foutput) {
 			if (a0 != a1) {
 				number_of_het_sites[i]++;
 				float pp = NAN; // Assume perfect phasing if there is no PP field
-				if (has_pp) {
-					pp = pp_arr[i];
+				if (flagProbabilities) {
+					pp = probabilities[i];
+					if (bcf_float_is_missing(pp)) // Assume perfect phasing is there is no PP value
+						pp = NAN;
 				} else if (pp_from_maf || pp_from_af) {
 					pp = synthetic_pp;
 				}

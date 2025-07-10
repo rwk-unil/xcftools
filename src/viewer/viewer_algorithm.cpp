@@ -49,7 +49,7 @@ void viewer::view()
 	else if (format == "sh") conversion_type = CONV_BCF_SH;
 	else if (format == "pp") conversion_type = CONV_BCF_PP;
 	else if (format == "bs") {
-		binary2sapphire (region, nthreads, maf, options.count("line-from-vcf")).convert(finput, foutput);
+		binary2sapphire (region, nthreads, maf, options.count("line-from-vcf"), 5 /* FIFO Size */, false , false).convert(finput, foutput);
 		return;
 	}
 	else if (format == "sb") {

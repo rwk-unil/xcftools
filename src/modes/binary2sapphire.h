@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (C) 2024 Rick Wertenbroek
+ * Copyright (C) 2024-2025 Rick Wertenbroek
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -390,8 +390,6 @@ protected:
 	const size_t FIFO_SIZE;
 	const float PP_THRESHOLD;
 	float MAF_THRESHOLD;
-	float *pp_arr;
-	int pp_arr_size;
 	size_t start_id;
 	size_t stop_id;
 	size_t line_counter;
