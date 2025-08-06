@@ -213,7 +213,11 @@ void binary2sapphire::convert(string finput, string foutput) {
 					float prob = *((float*)(&input_buffer[n_elements + r]));
 					sparse_genotype rg;
 					rg.set(input_buffer[r]);
-					probabilities[rg.idx] = std::round(prob * 1000) / 1000;
+					if (std::isnan(prob)) {
+						probabilities[rg.idx] = prob;
+					} else {
+						probabilities[rg.idx] = std::round(prob * 1000) / 1000;
+					}
 				}
 			}
 			flagProbabilities = true;
