@@ -1,5 +1,5 @@
 /*******************************************************************************
- * Copyright (C) 2024 Rick Wertenbroek
+ * Copyright (C) 2024-2025 Rick Wertenbroek
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -109,8 +109,8 @@ int32_t binarysapphire2binary::parse_genotypes(xcf_reader& XR, const uint32_t id
 	const int32_t type = XR.typeRecord(idx_file);
 	int32_t n_elements = XR.ind_names[idx_file].size();
 	if (type == RECORD_BCFVCF_GENOTYPE) {
-		vrb.error("BCF/VCF record in binary2binary mode !");
-		//XR.readRecord(idx_file, reinterpret_cast< char** > (&sparse_int_buf));
+		vrb.error("BCF/VCF record in binarysapphire2binary mode !");
+		XR.readRecord(idx_file, reinterpret_cast< char** > (&sparse_int_buf));
 	}
 	else if (type == RECORD_BINARY_GENOTYPE) {
 		vrb.error("Record is Binary Genotype (unphased), cannot update unphased data");
@@ -126,6 +126,9 @@ int32_t binarysapphire2binary::parse_genotypes(xcf_reader& XR, const uint32_t id
 	else if (type == RECORD_SPARSE_HAPLOTYPE) {
 		n_elements = XR.readRecord(idx_file, reinterpret_cast< char** > (&sparse_int_buf)) / sizeof(int32_t);
 	}
+	else if (type == RECORD_SPARSE_PHASEPROBS) {
+		n_elements = XR.readRecord(idx_file, reinterpret_cast< char** > (&sparse_int_buf)) / (2*sizeof(uint32_t));
+	}
 	else vrb.bullet("Unrecognized record type [" + stb.str(type) + "] at " + XR.chr + ":" + stb.str(XR.pos));
 
 	return n_elements;
@@ -135,7 +138,7 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 {
 	tac.clock();
 
-	vrb.title("Converting from XCF+SAPPHIRE to XCF [Sparse/Haplotype]");
+	vrb.title("Converting from XCF+SAPPHIRE to XCF [Sparse/Genotype] + PP");
 
 	vrb.bullet("SAPPHIRE file : " + stb.str(fsapphire));
 
@@ -146,15 +149,30 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 		vrb.error("SAPPHIRE update does not suppport the region option");
 	}
 
-	xcf_reader XR(1);
-	const uint32_t idx_file = XR.addFile(finput);
-	const int32_t typef = XR.typeFile(idx_file);
-	if (typef != FILE_BINARY) vrb.error("[" + finput + "] is not a XCF file");
-	uint32_t nsamples_input = XR.ind_names[idx_file].size();
+	bool drop_info = false;
+
+	//Opening XCF reader for input
+	xcf_reader XR(region, nthreads);
+	int32_t idx_file = XR.addFile(finput);
+
+	//Get file type
+	int32_t type = XR.typeFile(idx_file);
+	if (type != FILE_BINARY) vrb.error("[" + finput + "] is not a XCF file");
+
+	//Get sample IDs
+	std::vector < std::string > samples;
+	int32_t nsamples = XR.getSamples(idx_file, samples);
+	vrb.bullet("#samples = " + stb.str(nsamples));
+
+	binary_bit_buf.allocate(2 * nsamples);
+	sparse_int_buf.resize(2 * nsamples, 0);
+
+	//Opening XCF writer for output [false means NO records in BCF body but in external BIN file]
 	xcf_writer XW(foutput, false, nthreads);
-	bcf1_t* rec = XW.hts_record;
+
 	size_t line_counter = 0;
 	size_t errors = 0;
+	size_t flipped_gts = 0;
 	size_t updated_gts = 0;
 
 	vrb.bullet("Generating workload from SAPPHIRE file...");
@@ -165,42 +183,104 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 
 	vrb.bullet("Workload ready, updating genotypes...");
 
-	//XW.writeHeaderClone(XR.sync_reader->readers[0].header,XR.ind_names[idx_file], std::string("XCFtools ") + std::string(XCFTLS_VERSION));
-	XW.writeHeader(XR, std::string("XCFtools ") + std::string(XCFTLS_VERSION), true);
+	//Write header
+	//XW.writeHeader(XR.sync_reader->readers[0].header, samples, string("XCFtools ") + string(XCFTLS_VERSION));
+	bcf1_t* rec = XW.hts_record;
+	XW.writeHeader(XR, std::string("XCFtools ") + std::string(XCFTLS_VERSION), !drop_info);
 
+	//Buffer for input/output
+	int32_t * input_buffer = (int32_t*)malloc(2 * nsamples * sizeof(int32_t));
+	int32_t * output_buffer = (int32_t*)malloc(2 * nsamples * sizeof(int32_t));
+
+	//Buffer for binary data
+	bitvector binary_buffer = bitvector(2 * nsamples);
+
+	//Buffer for phase probs
+	float * probabilities = (float*)malloc(nsamples * sizeof(float));
+
+	/*
 	binary_bit_buf.allocate(2 * nsamples_input);
 	sparse_int_buf.resize(2 * nsamples_input,0);
-
-	vrb.bullet("Number of samples : " + stb.str(nsamples_input));
-
 	uint32_t n_lines_rare = 0, n_lines_comm = 0;
+	*/
 
+	//Proceed with conversion
+	uint32_t n_lines = 0;
+	std::vector < uint32_t > n_target_types = std::vector < uint32_t > (RECORD_NUMBER_TYPES, 0);
 	while (XR.nextRecord())
 	{
-		//Is that a rare variant?
-		float af =  XR.getAF();
-		float maf = std::min(af, 1.0f-af);
-		//bool minor = (af < 0.5f);
-		bool major = (XR.getAF()>0.5f);
-
-		XW.hts_record = XR.sync_lines[0];
+		if (drop_info)
+			XW.writeInfo(XR.chr, XR.pos, XR.ref, XR.alt, XR.rsid, XR.getAC(), XR.getAN());
+		else
+			XW.hts_record = XR.sync_lines[0];
 
 		int32_t n_elements = parse_genotypes(XR,idx_file);
 		const int32_t type = XR.typeRecord(idx_file);
+		n_target_types[type]++;
 
-		// Apply sapphire changes
+		// Write record with SAPPHIRE changes
 		if (auto work_line = work.find(line_counter); work_line != work.end()) {
 			if (work_line->second.vcf_line_num != line_counter) {
 				vrb.error("Work line is different from line counter !");
 				vrb.error("Something went wrong in the machinery");
 				errors++;
 			} else {
+
+				// Update GT
+				if (type != RECORD_SPARSE_PHASEPROBS) {
+					vrb.error("There is work to update a line that is not sparse nor has phase probabilities !");
+					errors++;
+				} else {
+					auto &line_work = work_line->second.updated_data;
+
+					/* For all possible genotypes check if they require to be updated
+					 * Inverting the logic, i.e., for each line_work find the genotype to be updated
+					 * should be more logical, but the sparse binary stucture is not really
+					 * helping to do so (requires "find()" function)... So for now we do it
+					 * this way. Anyways these are rare variants so it should be ok */
+					for (size_t i = 0; i < n_elements; ++i) {
+						sparse_genotype sg(sparse_int_buf[i]);
+						/* Search if there is work to do */
+						if (auto search = line_work.find(sg.idx); search != line_work.end()) {
+							bool a0 = (bcf_gt_allele(search->second.a0)==1);
+							bool a1 = (bcf_gt_allele(search->second.a1)==1);
+							size_t prob_idx = n_elements+i;
+
+							if (sg.al0 == sg.al1) vrb.error("Homozygous genotype !");
+							if (sg.al0 != a0) flipped_gts++;
+
+							// Update the value
+							sg.al0 = a0;
+							sg.al1 = a1;
+							sparse_int_buf[i] = sg.get();
+							float pp = *((float*)&sparse_int_buf[prob_idx]);
+							if (std::isnan(pp)) vrb.error("Initial entry has NaN PP !");
+							if (pp != search->second.pp) updated_gts++;
+							*((float*)&sparse_int_buf[prob_idx]) = search->second.pp;
+						}
+
+					}
+				}
+
+
+#if 0
+
 				for (auto todo : work_line->second.updated_data) {
 					auto idx = todo.first;
 					auto mini_idx0 = 2*idx;
 					auto mini_idx1 = 2*idx+1;
-	
+
 					// Update GT
+					if (type != RECORD_SPARSE_PHASEPROBS) {
+						vrb.error("There is work to update a line that is not sparse nor has phase probabilities !");
+						errors++;
+					} else {
+						std::vector<sparse_genotype> sgs;
+						for (size_t i = 0; i < n_elements; ++i) {
+							sgs.push_back(sparse_genotype(sparse_int_buf[i]));
+						}
+					}
+
 					if (type==RECORD_BINARY_GENOTYPE) {
 						vrb.error("Binary genotype is for unphased data");
 						errors++;
@@ -283,30 +363,48 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 						}
 					}
 				}
+
+#endif
 			}
 		}
 
 		//Write record
-		if (type==RECORD_SPARSE_HAPLOTYPE) {
-			XW.writeRecord(RECORD_SPARSE_HAPLOTYPE, reinterpret_cast<char*>(sparse_int_buf.data()), n_elements * sizeof(int32_t));
-			n_lines_comm++;
-		} else {
-			XW.writeRecord(RECORD_BINARY_HAPLOTYPE, binary_bit_buf.bytes, binary_bit_buf.n_bytes);
-			n_lines_rare++;
-		}
-		line_counter++;
+		if (type == RECORD_SPARSE_PHASEPROBS) {
+			uint32_t total_size = n_elements * sizeof(int32_t) + n_elements * sizeof(float);
+			char * merged_array = (char *)malloc(total_size);
+			memcpy(merged_array, sparse_int_buf.data(), n_elements * sizeof(int32_t));
+			memcpy(merged_array + n_elements * sizeof(int32_t), &sparse_int_buf[n_elements], n_elements * sizeof(float));
+			XW.writeRecord(type, merged_array, total_size);
+			free(merged_array);
+		} else if (type == RECORD_SPARSE_GENOTYPE || type == RECORD_SPARSE_HAPLOTYPE) {
+			XW.writeRecord(type, reinterpret_cast<char*>(sparse_int_buf.data()), n_elements * sizeof(int32_t));
+		} else XW.writeRecord(type, binary_buffer.bytes, binary_buffer.n_bytes);
 
 		//Verbose
-		if ((n_lines_comm+n_lines_rare) % 10000 == 0) {
-			vrb.bullet("Number of BCF records processed: Nc=" + stb.str(n_lines_comm) + "/ Nr=" + stb.str(n_lines_rare) + " / updated GTs=" + stb.str(updated_gts));
+		if (line_counter && ((line_counter) % 10000 == 0)) {
+			vrb.bullet("Number of BCF records processed: [" + stb.str(n_target_types[RECORD_BINARY_GENOTYPE]) + " G, " +
+				stb.str(n_target_types[RECORD_BINARY_HAPLOTYPE]) + " H, " +
+				stb.str(n_target_types[RECORD_SPARSE_GENOTYPE]) + " SG, " +
+				stb.str(n_target_types[RECORD_SPARSE_HAPLOTYPE]) + " SH, " +
+				stb.str(n_target_types[RECORD_SPARSE_PHASEPROBS]) + " PP]");
+			vrb.bullet("Updated GTs=" + stb.str(updated_gts) + " / flipped GTs=" + stb.str(flipped_gts) + " / errors=" + stb.str(errors));
 		}
+
+		line_counter++; /* This line counter is very important, it allows to update the work */
+		/* To parallelize the work, line from VCF file could be used, or main variant file */
+
 	}
 
-	vrb.bullet("Number of records processed: Nc=" + stb.str(n_lines_comm) + "/ Nr=" + stb.str(n_lines_rare) + " / updated GTs=" + stb.str(updated_gts));
+	vrb.bullet("Number of BCF records processed: [" + stb.str(n_target_types[RECORD_BINARY_GENOTYPE]) + " G, " +
+		stb.str(n_target_types[RECORD_BINARY_HAPLOTYPE]) + " H, " +
+		stb.str(n_target_types[RECORD_SPARSE_GENOTYPE]) + " SG, " +
+		stb.str(n_target_types[RECORD_SPARSE_HAPLOTYPE]) + " SH, " +
+		stb.str(n_target_types[RECORD_SPARSE_PHASEPROBS]) + " PP]");
+	vrb.bullet("Updated GTs=" + stb.str(updated_gts) + " / flipped GTs=" + stb.str(flipped_gts) + " / errors=" + stb.str(errors));
 
 	// What is this ? Why the first record ?
-	XW.hts_record = rec;
-
+	if (!drop_info) XW.hts_record = rec;
+	//Close files
 	XW.close();//always close XW first? important for multithreading if set
 	XR.close();
 }
