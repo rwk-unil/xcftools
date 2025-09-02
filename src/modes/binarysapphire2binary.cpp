@@ -188,16 +188,6 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 	bcf1_t* rec = XW.hts_record;
 	XW.writeHeader(XR, std::string("XCFtools ") + std::string(XCFTLS_VERSION), !drop_info);
 
-	//Buffer for input/output
-	int32_t * input_buffer = (int32_t*)malloc(2 * nsamples * sizeof(int32_t));
-	int32_t * output_buffer = (int32_t*)malloc(2 * nsamples * sizeof(int32_t));
-
-	//Buffer for binary data
-	bitvector binary_buffer = bitvector(2 * nsamples);
-
-	//Buffer for phase probs
-	float * probabilities = (float*)malloc(nsamples * sizeof(float));
-
 	/*
 	binary_bit_buf.allocate(2 * nsamples_input);
 	sparse_int_buf.resize(2 * nsamples_input,0);
@@ -258,7 +248,6 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 							if (pp != search->second.pp) updated_gts++;
 							*((float*)&sparse_int_buf[prob_idx]) = search->second.pp;
 						}
-
 					}
 				}
 
@@ -378,7 +367,7 @@ void binarysapphire2binary::convert(std::string finput, std::string foutput, std
 			free(merged_array);
 		} else if (type == RECORD_SPARSE_GENOTYPE || type == RECORD_SPARSE_HAPLOTYPE) {
 			XW.writeRecord(type, reinterpret_cast<char*>(sparse_int_buf.data()), n_elements * sizeof(int32_t));
-		} else XW.writeRecord(type, binary_buffer.bytes, binary_buffer.n_bytes);
+		} else XW.writeRecord(type, binary_bit_buf.bytes, binary_bit_buf.n_bytes);
 
 		//Verbose
 		if (line_counter && ((line_counter) % 10000 == 0)) {
